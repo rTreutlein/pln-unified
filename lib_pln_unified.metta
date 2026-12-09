@@ -19,9 +19,14 @@
    "33cca3436747b94402a7f83f245c3aec43322ddf")
 !(import! &self (library PeTTaChainer lib_pettachainer))
 !(import! &self third_party/PLN/lib_pln)
+;; PeTTa's builtin `Predicate` would evaluate lib_pln's (Predicate p) wrapper
+;; instead of keeping it as data; lib_pln's own rule tests remove it the same way.
+!(translatePredicate (retractall (Predicate (fun Predicate))))
 
 !(change-state! pln_backend lib_pln)
 !(change-state! pln_kb_count 0)
+
+!(change-state! pettachainer_steps from-query)
 
 (= (set-pln-backend $backend)
    (if (is-member $backend (lib_pln pettachainer))
@@ -33,6 +38,9 @@
 ;; `$steps` is each backend's own budget: task selections for lib_pln, backward
 ;; expansions for PeTTaChainer. PeTTaChainer searches backward from the query, so
 ;; it reads the tasks only as further knowledge and ignores the queue sizes.
+(= (pln-query $kb $term)
+   (pln-query $kb $term (PLN.Config.MaxSteps)))
+
 (= (pln-query $kb $term $steps)
    (pln-query $kb $kb $term $steps (PLN.Config.TaskQueueSize) (PLN.Config.BeliefQueueSize)))
 
@@ -42,7 +50,16 @@
 (= (pln-query $tasks $beliefs $term $steps $taskqueuesize $beliefqueuesize)
    (case (car-atom (collapse (get-state pln_backend))) (
       (lib_pln (PLN.Query $tasks $beliefs $term $steps $taskqueuesize $beliefqueuesize))
-      (pettachainer (pettachainer-query (ConcatUnique $beliefs $tasks) $term $steps)))))
+      (pettachainer (pettachainer-query (ConcatUnique $beliefs $tasks) $term (pettachainer-steps $steps))))))
+
+;; PeTTaChainer's budget counts backward expansions, not lib_pln's task
+;; selections, so lib_pln's few steps are often too few for it. By default it
+;; takes the query's $steps; (set-pettachainer-steps <n>) gives it its own.
+(= (set-pettachainer-steps $steps) (change-state! pettachainer_steps $steps))
+
+(= (pettachainer-steps $steps)
+   (let $own (car-atom (collapse (get-state pettachainer_steps)))
+      (if (== $own from-query) $steps $own)))
 
 ;; Every sentence and the query are translated first; a term that cannot be
 ;; translated returns its error and runs nothing. Each call then compiles its
@@ -56,7 +73,7 @@
    (let* (($goal (pettachainer-goal $term))
           ($facts (collapse (let (Sentence ($t (stv $s $c)) $stamp) (superpose $sentences)
                                (case $stamp (
-                                  (($id) (pettachainer-fact $id $t $s $c))
+                                  (($id) (pettachainer-sentence-fact $sentences $id $t $s $c))
                                   ($_other (Error $stamp "PeTTaChainer names a sentence by one id")))))))
           ($errors (collapse (translation-error (cons-atom $goal $facts)))))
       (if (== $errors ())
@@ -105,6 +122,34 @@
             (overlap (Inheritance $a2 $b2) (Inheritance $b2 $a2))))
       ($_other (pettachainer-statement $term)))))
 
+;; An implication and its negative branch, (Implication A B) and
+;; (Implication (Not A) B), are the two halves of one PeTTaChainer CTV: P(B|A)
+;; and P(B|¬A). They become one fact named (ctv <id> <negative id>), so the
+;; negative branch is stated rather than derived from the rates, and modus ponens
+;; and inversion read both halves. A negative branch with no positive half stays
+;; an implication from (Not A).
+(= (pettachainer-sentence-fact $sentences $id $term $s $c)
+   (case (implication-half $sentences $term) (
+      ((positive $nid $ns $nc)
+         (let (Implication $a $b) $term
+            (: (ctv $id $nid) (Implication (pettachainer-statement $a) (pettachainer-statement $b))
+               (CTV (STV $s $c) (STV $ns $nc)))))
+      (negative (empty))
+      ($_none (pettachainer-fact $id $term $s $c)))))
+
+(= (implication-half $sentences $term)
+   (case $term (
+      ((Implication (Not $a) $b)
+         (if (== () (collapse (let (Sentence ((Implication $pa $pb) $_tv) $_stamp) (superpose $sentences)
+                                 (if (and (== $pa $a) (== $pb $b)) found (empty)))))
+            none
+            negative))
+      ((Implication $a $b)
+         (let $found (collapse (let (Sentence ((Implication (Not $na) $nb) (stv $ns $nc)) ($nid)) (superpose $sentences)
+                                  (if (and (== $na $a) (== $nb $b)) (positive $nid $ns $nc) (empty))))
+            (if (== $found ()) none (car-atom $found))))
+      ($_other none))))
+
 ;; A sentence is one PeTTaChainer fact, except a symmetric link. lib_pln's
 ;; Equivalence and Similarity strength is the overlap |A∩B|/|A∪B|; each direction
 ;; becomes the implication lib_pln's equivalence-to-implication rule derives,
@@ -139,8 +184,8 @@
 ;; prior is never read as a rate), an implication's two statements.
 (= (prior-node $term)
    (case $term (
-      ((Inheritance $a $b) (superpose ((class $a) (class $b))))
-      ((Member $_instance $b) (class $b))
+      ((Inheritance $a $b) (if (product? $a) (empty) (superpose ((class $a) (class $b)))))
+      ((Member $instance $b) (if (product? $instance) (empty) (class $b)))
       ((Implication $a $b) (superpose ((statement $a) (statement $b))))
       ((Equivalence $a $b) (superpose ((statement $a) (statement $b))))
       ((Similarity $a $b) (superpose ((class $a) (class $b))))
@@ -152,14 +197,22 @@
 ;; lib_pln's terms as PeTTaChainer statements. `Inheritance` and `Member` are
 ;; PeTTaChainer's own (PeTTaChainer LANGUAGE_SPEC, "Member and Inheritance"), an `Evaluation` is
 ;; its predicate applied to its arguments, any other expression such as (Dog max)
-;; is already a PeTTaChainer statement, and a symbol is a proposition. A node
-;; wrapped as (Concept x) is its name. A symmetric link is a sentence of its own
+;; is already a PeTTaChainer statement, and a symbol is a proposition. A node is a
+;; symbol: (Concept x) and (Predicate x) are x, and the property set (IntSet p)
+;; (or (ExtSet p)) is the class p of things that have it. A product in a link,
+;; (Inheritance (Product a b) friend), is the relation applied: (friend a b). A
+;; link from a variable, as in lib_pln's rules (Implication (Inheritance $1 Penguin)
+;; ...), ranges over instances: (Member $1 Penguin). A symmetric link is a sentence of its own
 ;; (pettachainer-fact) or a query (pettachainer-goal), not a statement to nest.
 (= (pettachainer-statement $term)
    (if (is-expr $term)
       (case $term (
-         ((Inheritance $a $b) (Inheritance (pettachainer-name $a) (pettachainer-name $b)))
-         ((Member $a $b) (Member (pettachainer-name $a) (pettachainer-name $b)))
+         ((Inheritance $a $b)
+            (if (product? $a) (relation $b $a)
+               (if (is-var $a) (Member $a (pettachainer-name $b))
+                  (Inheritance (pettachainer-name $a) (pettachainer-name $b)))))
+         ((Member $a $b)
+            (if (product? $a) (relation $b $a) (Member (pettachainer-name $a) (pettachainer-name $b))))
          ((Implication $a $b) (Implication (pettachainer-statement $a) (pettachainer-statement $b)))
          ((Not $a) (Not (pettachainer-statement $a)))
          ((Evaluation $predicate $list)
@@ -171,7 +224,16 @@
                (cons-atom (car-atom $term) (collapse (let $arg (superpose (cdr-atom $term)) (pettachainer-name $arg))))))))
       $term))
 
-(= (pettachainer-name $node) (if (is-expr $node) (car-atom (cdr-atom $node)) $node))
+(= (pettachainer-name $node)
+   (if (is-expr $node)
+      (if (is-member (car-atom $node) (Concept Predicate IntSet ExtSet)) (car-atom (cdr-atom $node)) $node)
+      $node))
+
+(= (product? $node) (if (is-expr $node) (== (car-atom $node) Product) False))
+
+(= (relation $relation $product)
+   (cons-atom (pettachainer-name $relation)
+      (collapse (let $arg (superpose (cdr-atom $product)) (pettachainer-name $arg)))))
 
 (= (proof-id $proof $ids)
    (if (is-expr $proof)

@@ -6,7 +6,8 @@ PeTTaChainer. Its answers have lib_pln's shape whichever backend runs. This page
 covers the interface and how lib_pln's input is translated, then compares the
 truth-value formulas of the two systems, rule by rule.
 `tests/pln_unified.metta` pins both backends' answers to one knowledge base per
-rule.
+rule; `examples/` runs lib_pln's own examples on both and shows where they differ
+(see Examples).
 
 ## Setup
 
@@ -42,9 +43,11 @@ and rerun the tests.
 | form | meaning |
 |---|---|
 | `(set-pln-backend lib_pln \| pettachainer)` | Selects the backend for later queries, process-wide. The default is `lib_pln`. Any other value returns `(Error <value> ..)`. |
+| `(pln-query $kb $term)` | lib_pln's `(PLN.Query $kb $term)`, with lib_pln's configured step budget. |
 | `(pln-query $kb $term $steps)` | lib_pln's `(PLN.Query $kb $term $steps)`: the knowledge base is both tasks and beliefs, with lib_pln's configured queue sizes. |
 | `(pln-query $kb $term $steps $tq $bq)` | The same with explicit task and belief queue sizes. |
 | `(pln-query $tasks $beliefs $term $steps $tq $bq)` | Tasks and beliefs given separately. |
+| `(set-pettachainer-steps <n> \| from-query)` | PeTTaChainer's own step budget for later queries. The default, `from-query`, uses the query's `$steps`. |
 
 The answer is `((stv s c) (<id> ...))`, the most confident answer and the ids of
 the sentences it rests on, or `()` when there is none. lib_pln picks it with
@@ -58,7 +61,9 @@ vendored copy renames it (`third_party/PLN/PROVENANCE.md`).
 
 **The budget** `$steps` is each backend's own: lib_pln counts task selections,
 PeTTaChainer counts backward expansions. They are not comparable, and the same
-number does not give the two backends equal effort.
+number does not give the two backends equal effort. lib_pln's rule tests run on 1
+to 10 steps, far too few for PeTTaChainer, so `set-pettachainer-steps` gives
+PeTTaChainer a budget of its own (the examples use 1000).
 
 ## How lib_pln's input reaches PeTTaChainer
 
@@ -74,10 +79,14 @@ and compiles nothing.
 | `(Inheritance A B)` | `(Inheritance A B)`, PeTTaChainer's class link, the rule `(Implication (A $x) (B $x))` |
 | `(Member a B)` | `(Member a B)`, read as `(B a)` |
 | `(Implication X Y)`, `(Not X)` | the same, over translated statements |
+| `(Implication X Y)` and `(Implication (Not X) Y)`, both stated | one fact, `(: (ctv <id> <negative id>) (Implication X' Y') (CTV (STV P(Y\|X) c) (STV P(Y\|¬X) c')))`: the stated negative branch replaces the one PeTTaChainer would derive from the priors, and modus ponens and inversion use it (`examples/differences/negative_branch.metta`). A negative branch alone stays an implication from `(Not X)`. |
+| `(Inheritance $v B)` with a variable, as in lib_pln's rules | `(Member $v B)`: the variable ranges over instances of B |
+| `(Inheritance (Product a b) R)` (or `Member`) | the relation applied: `(R a b)` |
 | a symbol `P` | the proposition `P` |
 | `(Evaluation p (List a b))` | `(p a b)` |
 | any other expression, such as `(Dog max)` | itself (already a PeTTaChainer statement; lib_pln reads it as a plain term) |
-| `(Concept x)` | `x` |
+| `(Concept x)`, `(Predicate x)` | `x` |
+| `(IntSet p)`, `(ExtSet p)` as a class | `p`, the class of things with the property |
 | `(Equivalence X Y)` sentence, overlap s | `(BiImplication X' Y')` as its two named directions: `(: (bi-forward id) (Implication X' Y') (STV P(Y\|X) c))` and `(: (bi-backward id) (Implication Y' X') (STV P(X\|Y) c))`, with P(Y\|X) = (1 + P(Y)/P(X))·s/(1 + s) from the two `PLN.Prior`s. PeTTaChainer does not invert either direction again. |
 | `(Similarity A B)` sentence | the same between classes: `(Implication (Member $x A) (Member $x B))` and back |
 | `(PLN.Prior A)` of a class in an `Inheritance` or `Member` | `(set-base-rate kb (Member $x A) (STV p c))` |
@@ -85,12 +94,11 @@ and compiles nothing.
 | `(Equivalence X Y)` or `(Similarity A B)` as the query | both directions are asked, `(Implication X' Y')` and back (`Inheritance` for Similarity). With answers x = P(Y\|X) and y = P(X\|Y), the answer is the overlap xy/(x + y − xy), which needs no prior since \|X∩Y\| = x·P(X) = y·P(Y). Its confidence is the lower of the two, because the directions usually share evidence (one is often the other's inversion); a native query that does better is rTreutlein/PeTTaChainer#197. The stamp is the union of both. |
 | a symmetric link nested in a term; `IntentionalSimilarity`, `ExtensionalSimilarity` | an error |
 
-Predicates are written bare: `(Evaluation Dog (List max))` or `(Dog max)`. Only
-lib_pln's wrapper `(Predicate Dog)` cannot be used on PeTTa, whichever backend
-runs. `Predicate` is a PeTTa builtin (`'Predicate'([F|Args], Term) :- Term =..
-[F|Args]` in PeTTa's `metta.pl`, used to build Prolog goals), so PeTTa evaluates
-`(Predicate Dog)` instead of keeping it as data, and a knowledge base containing
-it comes out empty, in lib_pln alone too.
+`Predicate` is a PeTTa builtin, used to build Prolog goals, so PeTTa would evaluate
+lib_pln's wrapper `(Predicate Dog)` instead of keeping it as data. The interface
+removes the builtin on load, as lib_pln's own rule tests do
+(`(translatePredicate (retractall (Predicate (fun Predicate))))`), so the wrapper
+works on both backends.
 
 A node without a `PLN.Prior` gets no base rate. lib_pln's rules that read the
 prior then derive nothing. PeTTaChainer instead reads the rate from instances in
@@ -171,6 +179,79 @@ confidence 0.9 unless stated.
   - lib_pln's fall with every product of strengths.
   - PeTTaChainer's come from the propagated variance. Along chains they can rise above every premise's confidence (rTreutlein/PeTTaChainer#192).
 
+## Examples
+
+`./test.sh` runs every example on both backends and checks the pinned answers.
+Each table gives (strength, confidence). PeTTaChainer runs with 1000 steps.
+
+### lib_pln's own (`examples/libpln/`)
+
+trueagi-io/PLN's examples and rule tests at ab458c9. The knowledge bases are as
+upstream, with `STV` written `PLN.Prior`. `Direct.metta` is not ported: it
+compiles implications into MeTTa functions with `=>` and does not use `PLN.Query`.
+
+| example | query | lib_pln | PeTTaChainer |
+|---|---|---|---|
+| DeductionRevision | A→D over two paths | 0.500, 0.304 | 0.500, 0.507 |
+| FlyingRaven | Sam flies | 0.970, 0.693 | 0.956, 0.059 |
+| | Pingu flies | 0.010, 0.802 | 0.302, 0.030 |
+| RavenInduction | ravens are black | 0.727, 0.393 ¹ | 0.434, 0.524 |
+| Robot | objects to bring | frisbee, orange | frisbee, orange |
+| Smokes | Edward cancerous | 0.600, 0.486 | 0.600, 0.900 |
+| Toothbrush | X removed (7 steps) | 0.901, 0.478 | 0.972, 0.272 |
+| abductionMiddleTerm | Car1→Car2 | 0.500, 0.430 | 0.500, 0.986 |
+| equivalenceToImplication | Anna→Frank | 0.990, 0.870 | 0.990, 0.870 |
+| evaluationImplicationRuleA | IsFat(Tom) | 1.000, 0.729 | no answer ² |
+| evaluationWithNegationAndInheritanceInversion | IsFat(D) | 0.800, 0.389 | no answer ² |
+| inductionMiddleTerm | A→B | 0.430, 0.327 | 0.430, 0.402 |
+| inversion | A→B (equal priors) | 0.870, 0.486 | 0.870, 0.810 |
+| memberDeductionA | Tom ∈ SpeciesCats | 0.750, 0.375 | 0.750, 0.500 |
+| RuleTester | Penguin→Car | 0.010, 0.900 | 0.010, 0.900 |
+| | Raven→Sam | 0.990, 0.540 | 0.990, 0.900 |
+| | Thunder→Donner | 0.995, 0.900 | 0.995, 0.900 |
+| transitiveSimilarity | A~C | 1.000, 0.445 | 1.000, 0.471 |
+
+¹ Upstream expects (0.38, 0.654); the upstream file imports `lib_patrick` and does
+not load as it is, so its expectation is older than the library.
+² Evaluation implication, a rule between predicates applied through an
+inheritance, has no PeTTaChainer rule.
+
+In FlyingRaven every prior is 0.16, so P(Penguin) = P(Bird): "penguins are birds"
+at 0.99 then makes nearly every bird a penguin, which contradicts "birds fly" at
+0.99. lib_pln answers each query from its single most confident derivation and
+never meets the contradiction. PeTTaChainer merges every route, and the conflict
+shows as confidences near 0. `examples/differences/exceptions.metta` repeats it
+with realistic priors.
+
+### Where the two differ (`examples/differences/`)
+
+Each file states the knowledge, the correct answer where there is one, and why
+the backends differ.
+
+| file | query | correct | lib_pln | PeTTaChainer |
+|---|---|---|---|---|
+| `negative_branch` | P(Q), with P(Q\|P) = 0.8 and P(Q\|¬P) = 0.3 stated | 0.55 | 0.410, 0.324 (assumes 0.02) | 0.550, 0.935 |
+| | P(P\|Q) | 0.533 | 0.800, 0.486 | 0.533, 0.831 |
+| `base_rate` | P(Cancer\|Positive), 1% base rate, 90% sensitivity | 0.09 | 0.900, 0.486 | 0.090, 0.457 |
+| `uncertain_premise` | Wet from Rain 0.4 and Rain→Wet 0.9 | 0.557 (with P(Wet\|¬Rain) from the priors) | 0.372, 0.292 | 0.557, 0.466 |
+| `chain_confidence` | A1→A3 over two links of 0.9 | — | 0.820, 0.656 | 0.820, 0.893 |
+| | A1→A6 over five | — | 0.664, 0.177 | 0.664, 0.791 |
+| `equivalence_backward` | Wet→Rain from Rain⇔Wet 0.4 | 0.429 | 0.857, 0.900 (trueagi-io/PLN#67) | 0.429, 0.900 |
+| `exceptions` | Sam flies (realistic priors) | high | −0.044, 0.772 | 0.945, 0.119 |
+| | Pingu flies | near 0 | 0.010, 0.802 | 0.299, 0.028 |
+| `answer_selection` | A→C by deduction | 0.875 | 0.850, 0.179 (induction) | 0.875, 0.934 |
+
+- **Where PeTTaChainer is right and lib_pln is not:** the stated negative branch,
+  the base rate, the uncertain premise and the backward equivalence. lib_pln
+  either fixes P(B|¬A) at 0.02 or keeps a conditional's strength when inverting.
+- **Where neither is right:**
+  - **The exception.** lib_pln's Sam answer leaves [0, 1].
+  - **Pingu.** PeTTaChainer revises the general route with the specific one
+    instead of letting the more specific class decide, and only its low
+    confidence signals the conflict.
+- **Confidence:** the confidences differ throughout. Neither system's confidence
+  is calibrated yet.
+
 ## Limits
 
 - **Each call compiles its own knowledge base.** Repeated queries of one knowledge
@@ -179,7 +260,8 @@ confidence 0.9 unless stated.
 - **Tasks:** PeTTaChainer reads lib_pln's tasks only as further knowledge, and it
   ignores the queue sizes.
 - **Not covered:** transitive similarity and evaluation implication have no
-  PeTTaChainer rule. PeTTaChainer's CTVs,
+  PeTTaChainer rule, and neither backend lets a more specific class override a
+  default (`examples/differences/exceptions.metta`). PeTTaChainer's CTVs,
   `And`/`Or`, variables, distributions and existentials have no lib_pln input form.
 - **Strict determinism:** lib_pln is outside PeTTa's strict-determinism scope;
   run without `PETTA_STRICT_DET=1`.
