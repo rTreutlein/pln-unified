@@ -115,21 +115,189 @@ differently.
   distribution with that count, propagates the variance through each formula, and
   converts the result back with c = n/(n+k), where n = s(1−s)/V − 1.
 
-| rule | lib_pln (`third_party/PLN/lib_pln.metta`) | PeTTaChainer (its `third_party/pln_formulas/metta/truth_values.metta`) | strength | confidence |
-|---|---|---|---|---|
-| **revision** of two independent views | f = (w₁f₁ + w₂f₂)/(w₁+w₂), c = w2c(w₁+w₂), w = c/(1−c) | `merge-stv-fields`: the same with counts n = c·k/(1−c). A view at c = 1 is a point and is not revised with finite evidence. | same | same (k cancels) |
-| **modus ponens** A, A→B ⊢ B | s = a·p + **0.02**·(1−a); c = a·p·c_A·c_AB | `CTVModusPonensFormula`: s = a·p + (1−a)·q, where q = P(B\|¬A) is stated in a CTV or derived from the base rates (next row); c from the propagated variance V = a²V_p + (1−a)²V_q + (p−q)²V_a + V_a(V_p+V_q) | same when a = 1; otherwise differs by (1−a)(q − 0.02) | differs: lib_pln multiplies the strengths into c |
-| **the negative branch** q = P(B\|¬A) of a rule stated with one strength | fixed at 0.02 | `ImplicationLikelihoodsFormula`: q = (P(B) − P(A)·p)/(1 − P(A)), at confidence ¼·min(c_A, c_B, c_AB), shrunk toward 0.5 by `bayes-shrink`. With no rates, 0.5 at confidence 0. | — | — |
-| **deduction** A→B, B→C ⊢ A→C | `Truth_Deduction`: s = p·r + (1−p)(s_C − s_B·r)/(1−s_B); c = p·r·c_AB·c_BC. With inconsistent priors (outside the Fréchet bounds), (stv 1 0). | No separate rule. The query `(Implication A C)` assumes A and chains modus ponens, with P(C\|¬B) from the rates as above, which gives the same strength formula. Inconsistent rates are reconciled first (`ConsistentTriple`, which drains the least-supported evidence), not refused. | same (0.875 vs 0.8747; the gap is the shrink) | differs |
-| **inversion** A→B ⊢ B→A | `Truth_inversion`: s unchanged (= P(B\|A)); c = c_B·c_AB·0.6 | `CTVInversionFormula`, Bayes: P(A\|B) = p·s_A/s_B and P(A\|¬B) = (1−p)·s_A/(1−s_B), confidence by the delta method | **differs**: lib_pln does not apply Bayes | differs |
-| **abduction** A→C, B→C ⊢ A→B | `Truth_Abduction`: s = p·r·s_B/s_C + s_B(1−p)(1−r)/(1−s_C); c = w2c(p·c_AC·c_BC) | No separate rule: inversion of B→C, then deduction | same (0.6 vs 0.599997) | differs |
-| **induction** C→A, C→B ⊢ A→B | `Truth_Induction`: s = p·r·s_C/s_A + (1 − p·s_C/s_A)(s_B − s_C·r)/(1−s_C); c = w2c(r·c_CB·c_CA) | No separate rule: inversion of C→A, then deduction | same (0.64667 vs 0.64668) | differs |
-| **negation** | (1−s, c) | `NotFormula`: (1−s, c). A stored `(Not X)` is X at 1−s. | same | same |
-| **member deduction** (Member x A), A→B ⊢ (Member x B) | `Truth_Deduction` with the instance's prior `(STV x)`: without one, no answer | `(Member x B)` is `(B x)`: modus ponens through the rule A→B | — | — |
-| **and / or** | none | `AndFormula` s₁s₂, `OrFormula` s₁+s₂−s₁s₂, with product variance | — | — |
-| **equivalence→implication** (X⇔Y), X ⊢ Y | `Truth_equivalenceToImplication`: s' = (1 + s_Y/s_X)·s/(1 + s) (s'= s when s·c > 0.99), c unchanged; then modus ponens. Both directions use s_Y/s_X, so Y→X gets X→Y's strength. | the translation applies the same formula per direction (s_X/s_Y backwards), then modus ponens | same forwards; **differs backwards** (lib_pln's ratio is the wrong way round) | differs |
-| **similarity** | transitive similarity, and symmetric MP from a whole term to its similar term | Member implications both ways, as for equivalence: `(Member x B)` follows from `(Member x A)` | — | — |
-| **evaluation implication** | yes | none | — | — |
+### A third point of comparison: particles (proposed, not implemented)
+
+PeTTaChainer's reading is exact for evidence as it enters: s successes in n trials
+give a Beta posterior. A derived value is not a Beta, though. A product of Betas
+is not one, and neither is the inversion ratio or deduction's formula. Each rule
+still projects its result back onto a Beta by matching mean and variance, so the
+shape is lost at every step and the loss compounds along a chain. The confidence
+c then stands for two things at once: the spread of the result and an evidence
+count.
+
+The particle column describes what replacing that projection would give. Nothing
+in this repository computes it.
+- **Inputs:** a stated (s, c) is still a Beta, with n = c·k/(1−c). It is sampled
+  as N particles.
+- **Index-aligned worlds:** particle i of every premise belongs to one sampled
+  world i. A rule applies its strength formula within each world, so particle i of
+  a result is f(particle i of each input). A premise that two routes share then
+  has the same value in both. The correlation follows automatically, and the
+  conjunction of two members of one population comes out as E[θ²], not E[θ]².
+  PeTTaChainer's existing particle store (`particle-map2-pairs`) instead pairs
+  every particle with every other, which assumes the inputs are independent.
+- **No confidence inside the chain:** the result is a distribution. It is
+  summarized as (mean, c from the variance) only at the answer, together with a
+  flag when it is far from a Beta (skewed, bimodal).
+- **What particles do not settle:**
+  - Revision still needs stamps, because a distribution does not record which
+    evidence it rests on.
+  - Probabilities near 0 need many particles, or sampling in log space.
+  - Repeated revision concentrates the weight on a few particles.
+  - Results vary with the sampling unless the random numbers are fixed.
+
+In each rule below, a, p and r are the strengths of A, of the first link and of
+the second link, s_X is the base rate of X, V is a variance,
+and θᵢ is a quantity's value in world i.
+
+### Revision of two independent views
+
+- **lib_pln:** f = (w₁f₁ + w₂f₂)/(w₁+w₂), c = w2c(w₁+w₂), with w = c/(1−c).
+- **PeTTaChainer** (`merge-stv-fields`): the same with counts n = c·k/(1−c). A
+  view at c = 1 is a point and is not revised with finite evidence.
+- **Particles:** multiply the two posteriors and divide out the prior once. View
+  1's particles are reweighted by view 2's density (a kernel estimate) over the
+  prior. This is valid only when the stamps are disjoint.
+- **Compared:** lib_pln and PeTTaChainer give the same strength and the same
+  confidence (k cancels). Particles give the same answer when both views are Betas.
+
+### Modus ponens: A, A→B ⊢ B
+
+- **lib_pln:** s = a·p + **0.02**·(1−a); c = a·p·c_A·c_AB.
+- **PeTTaChainer** (`CTVModusPonensFormula`): s = a·p + (1−a)·q, where q = P(B|¬A)
+  is stated in a CTV or derived from the base rates (next rule). The confidence
+  comes from the propagated variance
+  V = a²V_p + (1−a)²V_q + (p−q)²V_a + V_a(V_p+V_q).
+- **Particles:** bᵢ = aᵢpᵢ + (1−aᵢ)qᵢ in each world.
+- **Compared:**
+  - lib_pln and PeTTaChainer give the same strength when a = 1. Otherwise they
+    differ by (1−a)(q − 0.02).
+  - Their confidences differ, because lib_pln multiplies the strengths into c.
+  - Particles give PeTTaChainer's mean when a, p and q are independent. When they
+    share a premise, the mean gains the covariance terms.
+
+### The negative branch q = P(B|¬A) of a rule stated with one strength
+
+- **lib_pln:** fixed at 0.02.
+- **PeTTaChainer** (`ImplicationLikelihoodsFormula`):
+  - q = (P(B) − P(A)·p)/(1 − P(A)), at confidence ¼·min(c_A, c_B, c_AB), shrunk
+    toward 0.5 by `bayes-shrink`.
+  - With no rates, q is 0.5 at confidence 0.
+- **Particles:** qᵢ = (P(B)ᵢ − P(A)ᵢ·pᵢ)/(1 − P(A)ᵢ) in each world. A world where
+  qᵢ falls outside [0, 1] has inconsistent priors and is dropped. That conditions
+  on consistency, so the inputs need no `ConsistentTriple` reconciliation and no
+  confidence-0 refusal.
+
+### Deduction: A→B, B→C ⊢ A→C
+
+- **lib_pln** (`Truth_Deduction`):
+  - s = p·r + (1−p)(s_C − s_B·r)/(1−s_B); c = p·r·c_AB·c_BC.
+  - With inconsistent priors (outside the Fréchet bounds), the result is (stv 1 0).
+- **PeTTaChainer:** no separate rule. The query `(Implication A C)` assumes A and
+  chains modus ponens, with P(C|¬B) from the rates as above. That gives the same
+  strength formula. Inconsistent rates are reconciled first (`ConsistentTriple`,
+  which drains the least-supported evidence), not refused.
+- **Particles:** the same formula in each world, with inconsistent worlds dropped.
+- **Compared:**
+  - lib_pln and PeTTaChainer give the same strength (0.875 vs 0.8747; the gap is
+    the shrink).
+  - Their confidences differ.
+  - The particle mean differs from PeTTaChainer's by Jensen's inequality: the
+    formula is nonlinear in s_B, so E[f] ≠ f(E[·]).
+
+### Inversion: A→B ⊢ B→A
+
+- **lib_pln** (`Truth_inversion`): s unchanged (= P(B|A)); c = c_B·c_AB·0.6.
+- **PeTTaChainer** (`CTVInversionFormula`): Bayes' rule.
+  - P(A|B) = p·s_A/s_B, and P(A|¬B) = (1−p)·s_A/(1−s_B).
+  - The confidence comes from the delta method, which linearizes the ratio:
+    V ≈ (s_A/s_B)²V_p + (p/s_B)²V_A + (p·s_A/s_B²)²V_B.
+- **Particles:** pᵢ·aᵢ/bᵢ in each world. This needs no linearization and no
+  independence between the inputs.
+- **Compared:**
+  - The strengths **differ**, because lib_pln does not apply Bayes.
+  - The confidences differ.
+  - The particle mean is above PeTTaChainer's ratio of means, because
+    E[1/s_B] > 1/E[s_B]. The gap grows as s_B gets smaller and less certain.
+
+### Abduction: A→C, B→C ⊢ A→B
+
+- **lib_pln** (`Truth_Abduction`): s = p·r·s_B/s_C + s_B(1−p)(1−r)/(1−s_C);
+  c = w2c(p·c_AC·c_BC).
+- **PeTTaChainer:** no separate rule. It inverts B→C, then applies deduction.
+- **Particles:** the same composition, in each world.
+- **Compared:** lib_pln and PeTTaChainer give the same strength (0.6 vs 0.599997),
+  and their confidences differ. The particle mean differs from PeTTaChainer's by
+  Jensen's inequality, as for inversion.
+
+### Induction: C→A, C→B ⊢ A→B
+
+- **lib_pln** (`Truth_Induction`):
+  s = p·r·s_C/s_A + (1 − p·s_C/s_A)(s_B − s_C·r)/(1−s_C); c = w2c(r·c_CB·c_CA).
+- **PeTTaChainer:** no separate rule. It inverts C→A, then applies deduction.
+- **Particles:** the same composition, in each world.
+- **Compared:** lib_pln and PeTTaChainer give the same strength (0.64667 vs
+  0.64668), and their confidences differ. The particle mean differs from
+  PeTTaChainer's by Jensen's inequality.
+
+### Negation
+
+- **lib_pln:** (1−s, c).
+- **PeTTaChainer** (`NotFormula`): (1−s, c). A stored `(Not X)` is X at 1−s.
+- **Particles:** 1−θᵢ.
+- **Compared:** all three give the same answer.
+
+### Member deduction: (Member x A), A→B ⊢ (Member x B)
+
+- **lib_pln:** `Truth_Deduction` with the instance's prior `(STV x)`. Without one,
+  there is no answer.
+- **PeTTaChainer:** `(Member x B)` is `(B x)`, so it is modus ponens through the
+  rule A→B.
+- **Particles:** modus ponens, as above.
+
+### And / Or
+
+- **lib_pln:** none.
+- **PeTTaChainer** (`AndFormula`, `OrFormula`): s₁s₂ and s₁+s₂−s₁s₂, with the
+  variance of a product. When the conjuncts share a population rate,
+  PeTTaChainer integrates the Beta moments, for example E[θⁿ] (issue #168).
+- **Particles:** θ₁ᵢθ₂ᵢ, and θ₁ᵢ+θ₂ᵢ−θ₁ᵢθ₂ᵢ.
+- **Compared:**
+  - With independent conjuncts, particles give s₁s₂ exactly, the same mean as
+    PeTTaChainer. Only the shape differs.
+  - When the conjuncts share a parameter, the mean is s² + V, and particles get
+    that without a special case.
+
+### Equivalence → implication: (X⇔Y), X ⊢ Y
+
+- **lib_pln** (`Truth_equivalenceToImplication`):
+  - s' = (1 + s_Y/s_X)·s/(1 + s), with s' = s when s·c > 0.99. The confidence is
+    unchanged. Modus ponens follows.
+  - Both directions use s_Y/s_X, so Y→X gets X→Y's strength.
+- **PeTTaChainer:** the translation applies the same formula in each direction,
+  with s_X/s_Y backwards, then modus ponens.
+- **Particles:** the same formula in each world.
+- **Compared:**
+  - lib_pln and PeTTaChainer give the same strength forwards. Backwards they
+    **differ**, because lib_pln's ratio is the wrong way round.
+  - Their confidences differ.
+  - The particle mean differs from PeTTaChainer's by Jensen's inequality, through
+    the ratio.
+
+### Similarity
+
+- **lib_pln:** transitive similarity, and symmetric modus ponens from a whole term
+  to its similar term.
+- **PeTTaChainer:** Member implications in both directions, as for equivalence:
+  `(Member x B)` follows from `(Member x A)`.
+- **Particles:** as PeTTaChainer.
+
+### Evaluation implication
+
+- **lib_pln:** yes.
+- **PeTTaChainer:** none.
+
+### Which derivation answers, and shared evidence
 
 Two other differences change which answer is returned:
 
@@ -139,11 +307,14 @@ Two other differences change which answer is returned:
   inverted link B→A, whose confidence w2c(0.5·0.9·0.486) = 0.179 is higher.
   PeTTaChainer merges every derivation of the statement into one answer: it
   revises independent ones and conditions on shared evidence
-  (PeTTaChainer's `docs/metta/overlap_conditioning.md`).
+  (PeTTaChainer's `docs/metta/overlap_conditioning.md`). Particles would merge the
+  same way.
 * **Shared evidence.** lib_pln combines two premises only when their stamps are
   disjoint, so revision never counts a sentence twice, but two routes through one
   sentence are never combined. PeTTaChainer tracks evidence sets per proof and
-  combines overlapping routes by containment or conditioning.
+  combines overlapping routes by containment or conditioning. With index-aligned
+  particles, routes that share a premise are already correlated within each
+  world, but revision would still need the stamps.
 
 ## Measured (`tests/pln_unified.metta`)
 
